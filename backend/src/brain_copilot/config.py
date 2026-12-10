@@ -18,6 +18,30 @@ PROVIDER_MODELS: dict[ProviderName, list[str]] = {
     "cursor": ["auto", "sonnet-4", "gpt-5"],
 }
 
+STT_LANGUAGE_LABELS: dict[str, str] = {
+    "auto": "Auto-detect",
+    "uk": "Ukrainian",
+    "en": "English",
+    "de": "German",
+    "pl": "Polish",
+    "es": "Spanish",
+    "fr": "French",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "nl": "Dutch",
+    "cs": "Czech",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "zh": "Chinese",
+    "tr": "Turkish",
+    "ar": "Arabic",
+    "hi": "Hindi",
+}
+STT_MODELS: dict[str, str] = {
+    "fast": "mlx-community/whisper-small-mlx-q4",
+    "accurate": "mlx-community/whisper-large-v3-turbo-q4",
+}
+
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "brain-copilot" / "config.toml"
 DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "brain-copilot"
 DEFAULT_VAULT_PATH = Path.home() / "Documents" / "BrainVault"
@@ -44,26 +68,36 @@ def ensure_default_vault(vault_path: Path = DEFAULT_VAULT_PATH) -> Path:
     return vault
 
 
-def persist_vault_path(vault_path: Path, config_path: Path = DEFAULT_CONFIG_PATH) -> None:
-    """Persist `obsidian_vault_path` into ~/.config/brain-copilot/config.toml."""
+def persist_config_values(updates: dict[str, str | list[str]], config_path: Path = DEFAULT_CONFIG_PATH) -> None:
+    """Upsert simple key = value entries into ~/.config/brain-copilot/config.toml."""
     cfg_file = config_path.expanduser()
     cfg_file.parent.mkdir(parents=True, exist_ok=True)
-    escaped = str(vault_path.expanduser().resolve()).replace("\\", "\\\\").replace('"', '\\"')
-    new_line = f'obsidian_vault_path = "{escaped}"'
 
-    if cfg_file.exists():
-        lines = cfg_file.read_text(encoding="utf-8").splitlines()
+    def _fmt(val: str | list[str]) -> str:
+        if isinstance(val, list):
+            inner = ", ".join('"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"' for s in val)
+            return f"[{inner}]"
+        escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+
+    lines = cfg_file.read_text(encoding="utf-8").splitlines() if cfg_file.exists() else []
+    for key, val in updates.items():
+        new_line = f"{key} = {_fmt(val)}"
         updated = False
         for i, line in enumerate(lines):
-            if line.strip().startswith("obsidian_vault_path"):
+            stripped = line.strip()
+            if stripped.startswith(f"{key} ") or stripped.startswith(f"{key}="):
                 lines[i] = new_line
                 updated = True
                 break
         if not updated:
             lines.append(new_line)
-        cfg_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    else:
-        cfg_file.write_text(new_line + "\n", encoding="utf-8")
+    cfg_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def persist_vault_path(vault_path: Path, config_path: Path = DEFAULT_CONFIG_PATH) -> None:
+    """Persist `obsidian_vault_path` into ~/.config/brain-copilot/config.toml."""
+    persist_config_values({"obsidian_vault_path": str(vault_path.expanduser().resolve())}, config_path=config_path)
 
 
 def discover_obsidian_vault(obsidian_json_path: Path = OBSIDIAN_APP_CONFIG) -> Path | None:
@@ -125,6 +159,7 @@ class AppConfig(BaseModel):
     stt_backend: SttBackend = "mlx_whisper"
     stt_model: str = "mlx-community/whisper-small-mlx-q4"
     stt_language: str | None = None
+    preferred_languages: list[str] = Field(default_factory=lambda: ["uk", "en"])
 
     vad_rms_threshold: float = 0.005
     vad_silence_ms: int = 450

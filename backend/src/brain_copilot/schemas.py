@@ -51,6 +51,13 @@ class SetListeningMessage(BaseModel):
     live: bool
 
 
+class SetSttConfigMessage(BaseModel):
+    type: Literal["set_stt_config"] = "set_stt_config"
+    language: str | None = None
+    preferred_languages: list[str] | None = None
+    profile: Literal["fast", "accurate"] | None = None
+
+
 class SetVaultPathMessage(BaseModel):
     type: Literal["set_vault_path"] = "set_vault_path"
     path: str
@@ -80,6 +87,45 @@ class DeleteNoteMessage(BaseModel):
     rel_path: str
 
 
+class ListTodosMessage(BaseModel):
+    type: Literal["list_todos"] = "list_todos"
+
+
+class AddTodoMessage(BaseModel):
+    type: Literal["add_todo"] = "add_todo"
+    text: str
+    source: Literal["manual", "chat", "meeting"] = "manual"
+
+
+class ToggleTodoMessage(BaseModel):
+    type: Literal["toggle_todo"] = "toggle_todo"
+    id: str
+
+
+class DeleteTodoMessage(BaseModel):
+    type: Literal["delete_todo"] = "delete_todo"
+    id: str
+
+
+class ClearCompletedTodosMessage(BaseModel):
+    type: Literal["clear_completed_todos"] = "clear_completed_todos"
+
+
+class ExtractMeetingTodosMessage(BaseModel):
+    type: Literal["extract_meeting_todos"] = "extract_meeting_todos"
+
+
+class ChatSendMessage(BaseModel):
+    type: Literal["chat_send"] = "chat_send"
+    prompt: str
+    use_brain: bool = True
+    include_screen: bool = False
+
+
+class ChatResetMessage(BaseModel):
+    type: Literal["chat_reset"] = "chat_reset"
+
+
 class PingMessage(BaseModel):
     type: Literal["ping"] = "ping"
 
@@ -92,12 +138,21 @@ ClientMessage = Annotated[
         SetProviderMessage,
         SetAutoAnswerMessage,
         SetListeningMessage,
+        SetSttConfigMessage,
         SetVaultPathMessage,
         ResetMeetingMessage,
         SaveMeetingNotesMessage,
         KnowledgeAskMessage,
         ListNotesMessage,
         DeleteNoteMessage,
+        ListTodosMessage,
+        AddTodoMessage,
+        ToggleTodoMessage,
+        DeleteTodoMessage,
+        ClearCompletedTodosMessage,
+        ExtractMeetingTodosMessage,
+        ChatSendMessage,
+        ChatResetMessage,
         PingMessage,
     ],
     Field(discriminator="type"),
@@ -117,6 +172,10 @@ class StatusMessage(BaseModel):
     vault_path: str | None = None
     indexed_notes: int = 0
     stt_ready: bool = True
+    stt_language: str = "auto"
+    preferred_languages: list[str] = Field(default_factory=lambda: ["uk", "en"])
+    available_languages: dict[str, str] = Field(default_factory=dict)
+    stt_profile: str = "fast"
     meeting_active: bool = True
 
 
@@ -200,6 +259,46 @@ class KnowledgeDoneMessage(BaseModel):
     full_text: str
     latency_ms: int
     trashed_notes: list[str] = Field(default_factory=list)
+
+
+class TodoItemSchema(BaseModel):
+    id: str
+    text: str
+    done: bool = False
+    source: str = "manual"
+    date: str = ""
+
+
+class TodosUpdateMessage(BaseModel):
+    type: Literal["todos_update"] = "todos_update"
+    todos: list[TodoItemSchema] = Field(default_factory=list)
+    extracting: bool = False
+    added_count: int = 0
+
+
+class ChatStartMessage(BaseModel):
+    type: Literal["chat_start"] = "chat_start"
+    turn_id: str
+    provider: ProviderName
+    prompt: str
+    cited_notes: list[str] = Field(default_factory=list)
+
+
+class ChatDeltaMessage(BaseModel):
+    type: Literal["chat_delta"] = "chat_delta"
+    turn_id: str
+    delta: str
+
+
+class ChatDoneMessage(BaseModel):
+    type: Literal["chat_done"] = "chat_done"
+    turn_id: str
+    full_text: str
+    latency_ms: int
+
+
+class ChatClearedMessage(BaseModel):
+    type: Literal["chat_cleared"] = "chat_cleared"
 
 
 class ErrorMessage(BaseModel):

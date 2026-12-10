@@ -71,14 +71,67 @@ class MockTranscriber:
         return f"(mock speech {dur:.1f}s)"
 
 
+_LANGUAGE_PROMPTS: dict[str, str] = {
+    "uk": "Розмова українською мовою.",
+    "en": "Technical meeting and interview in English.",
+    "de": "Technisches Gespräch auf Deutsch.",
+    "pl": "Rozmowa techniczna po polsku.",
+    "es": "Reunión técnica en español.",
+    "fr": "Réunion technique en français.",
+    "it": "Riunione tecnica in italiano.",
+    "pt": "Reunião técnica em português.",
+    "nl": "Technisch gesprek in het Nederlands.",
+    "cs": "Technická schůzka v češtině.",
+    "ja": "日本語の技術ミーティング。",
+    "ko": "한국어 기술 미팅.",
+    "zh": "中文技术会议。",
+    "tr": "Türkçe teknik toplantı.",
+}
+
+
+def build_whisper_initial_prompt(language: str | None, preferred_languages: list[str]) -> str | None:
+    """Dynamically assemble Whisper's initial_prompt from active or preferred languages."""
+    codes = [language] if (language and language != "auto") else [c for c in preferred_languages if c and c != "auto"]
+    snippets: list[str] = []
+    for code in codes:
+        snippet = _LANGUAGE_PROMPTS.get(code.lower())
+        if snippet:
+            snippets.append(snippet)
+    return " ".join(snippets) if snippets else None
+
+
 class MlxWhisperTranscriber:
     """Apple Silicon local MLX Whisper transcriber (serialized for Metal safety)."""
 
-    def __init__(self, model: str, language: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        language: str | None = None,
+        preferred_languages: list[str] | None = None,
+    ) -> None:
         self.model = model
-        self.language = language
+        self.language = None if (not language or language == "auto") else language.strip().lower()
+        self.preferred_languages = list(preferred_languages or ["uk", "en"])
         self._resolved_path: str | None = None
         self._loaded = False
+
+    def configure(
+        self,
+        *,
+        model: str | None = None,
+        language: str | None = None,
+        update_language: bool = False,
+        preferred_languages: list[str] | None = None,
+    ) -> None:
+        if model and model != self.model:
+            self.model = model
+            self._resolved_path = None
+            self._loaded = False
+        if update_language:
+            self.language = None if (not language or language.strip().lower() == "auto") else language.strip().lower()
+        if preferred_languages is not None:
+            cleaned = [c.strip().lower() for c in preferred_languages if c.strip() and c.strip().lower() != "auto"]
+            self.preferred_languages = cleaned or ["en"]
 
     def _resolve_model_path(self) -> str:
         if self._resolved_path is not None:
@@ -110,6 +163,9 @@ class MlxWhisperTranscriber:
             "temperature": 0.0,
             "no_speech_threshold": 0.6,
         }
+        prompt = build_whisper_initial_prompt(self.language, self.preferred_languages)
+        if prompt:
+            kwargs["initial_prompt"] = prompt
         if self.language:
             kwargs["language"] = self.language
 
@@ -305,6 +361,7 @@ class DualChannelSTTEngine:
             self._transcriber = MlxWhisperTranscriber(
                 model=config.stt_model,
                 language=config.stt_language,
+                preferred_languages=config.preferred_languages,
             )
 
         self._buffers: dict[AudioChannel, ChannelVADBuffer] = {
@@ -369,6 +426,29 @@ class DualChannelSTTEngine:
         if not cleaned:
             return None
         return self.transcript.add(utt.channel, cleaned, timestamp=utt.timestamp)
+
+    def configure_stt(
+        self,
+        *,
+        model: str | None = None,
+        language: str | None = None,
+        update_language: bool = False,
+        preferred_languages: list[str] | None = None,
+    ) -> None:
+        if model:
+            self.config.stt_model = model
+        if update_language:
+            self.config.stt_language = None if (not language or language.strip().lower() == "auto") else language.strip().lower()
+        if preferred_languages is not None:
+            cleaned = [c.strip().lower() for c in preferred_languages if c.strip() and c.strip().lower() != "auto"]
+            self.config.preferred_languages = cleaned or ["en"]
+        if isinstance(self._transcriber, MlxWhisperTranscriber):
+            self._transcriber.configure(
+                model=model,
+                language=language,
+                update_language=update_language,
+                preferred_languages=preferred_languages,
+            )
 
     async def warmup(self) -> None:
         """Pre-load the local Whisper weights into Metal memory on startup."""

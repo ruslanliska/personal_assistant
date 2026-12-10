@@ -84,7 +84,7 @@ final class GlobalHotkeyManager {
         RegisterEventHotKey(UInt32(kVK_ANSI_H), modifiers, id2, GetApplicationEventTarget(), 0, &ref2)
         hotKeyRefs.append(ref2)
 
-        // Cmd+Shift+L -> Toggle Live / Offline
+        // Cmd+Shift+L -> Pause / Resume Capture
         var ref3: EventHotKeyRef?
         let id3 = EventHotKeyID(signature: signature, id: 3)
         RegisterEventHotKey(UInt32(kVK_ANSI_L), modifiers, id3, GetApplicationEventTarget(), 0, &ref3)
@@ -121,8 +121,8 @@ final class AppCoordinator: ObservableObject {
 
         let hudView = HUDView(
             client: client,
-            onSetLive: { [weak self] live in self?.setLive(live) },
-            onPickVault: { [weak self] in self?.pickObsidianVault() }
+            onPickVault: { [weak self] in self?.pickObsidianVault() },
+            onSetMinimized: { [weak self] minimized in self?.setMinimized(minimized) }
         )
         let controller = FloatingPanelController(rootView: hudView)
         controller.show()
@@ -130,6 +130,7 @@ final class AppCoordinator: ObservableObject {
 
         self.hotkeyManager = GlobalHotkeyManager(
             onAnswerNow: { [weak self] in
+                self?.setMinimized(false)
                 self?.panelController?.show()
                 self?.client.sendManualAsk(prompt: nil, includeScreen: true)
             },
@@ -147,6 +148,18 @@ final class AppCoordinator: ObservableObject {
 
     func toggleHUD() {
         panelController?.toggle()
+    }
+
+    func setMinimized(_ minimized: Bool) {
+        client.isMinimized = minimized
+        if !minimized {
+            client.hasUnreadAnswer = false
+        }
+        panelController?.setMinimized(minimized)
+    }
+
+    func toggleMinimized() {
+        setMinimized(!client.isMinimized)
     }
 
     func toggleCapture() {
@@ -207,11 +220,14 @@ struct BrainCopilotApp: App {
             Button("Show / Hide HUD (Cmd+Shift+H)") {
                 appDelegate.coordinator.toggleHUD()
             }
+            Button(appDelegate.coordinator.client.isMinimized ? "Expand from Mini Dot" : "Shrink to Mini Companion Dot") {
+                appDelegate.coordinator.toggleMinimized()
+            }
             Button("Answer Now (Cmd+Shift+Space)") {
                 appDelegate.coordinator.client.sendManualAsk(prompt: nil, includeScreen: true)
             }
             Divider()
-            Button(appDelegate.coordinator.client.isCapturing ? "Switch to Offline (Cmd+Shift+L)" : "Go Live (Cmd+Shift+L)") {
+            Button(appDelegate.coordinator.client.isCapturing ? "Pause Capture (Cmd+Shift+L)" : "Resume Capture (Cmd+Shift+L)") {
                 appDelegate.coordinator.toggleCapture()
             }
             Button("Choose Obsidian Vault...") {

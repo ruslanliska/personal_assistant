@@ -10,23 +10,26 @@ from brain_copilot.brain.obsidian_index import NoteChunk, format_chunks_for_prom
 
 _QUESTION_STARTERS = re.compile(
     r"^(?:what|why|how|when|where|who|which|can|could|would|should|do|does|did|is|are|was|were|have|has|will|any\s+thoughts|tell\s+me|walk\s+us|explain|thoughts\s+on|"
+    r"що|як|чому|навіщо|коли|де|хто|який|які|чи|можна|підкажи|поясни|розкажи|"
     r"что|как|почему|зачем|когда|где|кто|какой|какие|можно\s+ли|подскажи|объясни|расскажи)\b",
     re.IGNORECASE,
 )
 
 _INTERROGATIVE_PHRASES = re.compile(
     r"\b(?:what\s+do\s+you\s+think|how\s+do\s+we|how\s+does|can\s+you\s+(?:explain|walk|share|clarify|confirm|check|tell)|could\s+you|do\s+you\s+know|any\s+update\s+on|where\s+are\s+we\s+on|why\s+did\s+we|what(?:'s|s|\s+is)\s+the\s+(?:status|plan|eta|timeline|price|pricing|reason|difference|trade-?off)|walk\s+me\s+through|"
+    r"питання\s+в\s+тому|як\s+думаєш|що\s+думаєш|як\s+нам|як\s+це\s+зробити|чи\s+можеш|як\s+краще|яка\s+різниця|є\s+думки|"
     r"вопрос\s+в\s+том|как\s+думаешь|что\s+думаешь|как\s+нам|как\s+это\s+сделать|можно\s+ли|есть\s+мысли|как\s+лучше)\b",
     re.IGNORECASE,
 )
 
 _FILLER_ONLY = re.compile(
-    r"^(?:yeah|yep|yes|no|nope|okay|ok|right|sure|uh-?huh|mm-?hmm|got\s+it|makes\s+sense|sounds\s+good|thanks|thank\s+you|cool|great|awesome|hello|hi|hey)[\s.,!]*$",
+    r"^(?:yeah|yep|yes|no|nope|okay|ok|right|sure|uh-?huh|mm-?hmm|got\s+it|makes\s+sense|sounds\s+good|thanks|thank\s+you|cool|great|awesome|hello|hi|hey|так|ні|добре|дякую|привіт|окей|зрозуміло)[\s.,!]*$",
     re.IGNORECASE,
 )
 
 _PERSONAL_KNOWLEDGE_CUES = re.compile(
     r"\b(?:my|our|your|we|us|resume|cv|experience|background|project|team|company|roadmap|pricing|sprint|client|stakeholder|decision|meeting|previous\s+role|past\s+project|"
+    r"мій|моя|моє|мої|наш|наша|наше|наші|твій|ваш|резюме|досвід|проєкт|команда|компанія|рішення|зустріч|клієнт|ми|"
     r"мой|моя|моё|мои|наш|наша|наше|наши|твой|ваш|резюме|опыт|проект|команда|компания|решение|встреча|клиент|мы)\b",
     re.IGNORECASE,
 )
@@ -68,7 +71,13 @@ class AssembledTurn:
     image_path: Path | None = None
 
 
-def build_system_prompt(user_name: str = "", user_bio: str = "") -> str:
+def build_system_prompt(
+    user_name: str = "",
+    user_bio: str = "",
+    preferred_languages: list[str] | None = None,
+) -> str:
+    from brain_copilot.config import STT_LANGUAGE_LABELS
+
     identity = []
     if user_name:
         identity.append(f"You are the live personal meeting copilot for {user_name}.")
@@ -77,13 +86,26 @@ def build_system_prompt(user_name: str = "", user_bio: str = "") -> str:
     if user_bio:
         identity.append(f"User profile: {user_bio}")
 
+    lang_names = [
+        STT_LANGUAGE_LABELS.get(code.lower(), code)
+        for code in (preferred_languages or [])
+        if code and code.lower() != "auto"
+    ]
+    if lang_names:
+        lang_hint = (
+            f"The user's preferred languages are: {', '.join(lang_names)}. "
+            "Always reply in the same language as the question/meeting, preferring those languages when ambiguous. "
+        )
+    else:
+        lang_hint = "Always reply in the same language as the question/meeting. "
+
     identity_block = " ".join(identity)
     return (
         f"{identity_block}\n\n"
         "You see live meeting transcript ([Them] = other participants, [Me] = the user), "
         "optional current screen text/screenshot, and optional notes from the user's Obsidian brain (only included when relevant).\n"
         "Rules for EVERY answer:\n"
-        "1. Always reply in the SAME language as the question/meeting (e.g., Russian if Russian, English if English).\n"
+        f"1. {lang_hint}If speech-to-text has minor phonetic mistakes on technical terms, infer the intended meaning naturally.\n"
         "2. Start IMMEDIATELY with a sharp 1-2 sentence direct answer/TL;DR so the user can start speaking right away, then follow with clear, structured bullet points covering the full explanation.\n"
         "3. Decide intelligently whether personal Obsidian notes apply:\n"
         "   - For technical, algorithmic, system-design, coding, or conceptual questions NOT tied to the user's CV/notes, answer fully and accurately from your own expert knowledge (include trade-offs, edge cases, complexity, or short code/architecture details when helpful — answers can be thorough and detailed).\n"

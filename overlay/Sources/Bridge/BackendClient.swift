@@ -37,10 +37,30 @@ struct KnowledgeTurn: Identifiable, Sendable {
     var latencyMs: Int?
 }
 
+struct TodoItemModel: Identifiable, Sendable {
+    let id: String
+    let text: String
+    let done: Bool
+    let source: String
+    let date: String
+}
+
+struct ChatTurn: Identifiable, Sendable {
+    let id: String
+    let provider: String
+    let prompt: String
+    var citedNotes: [String]
+    var text: String
+    var isStreaming: Bool
+    var latencyMs: Int?
+}
+
 @MainActor
 final class BackendClient: ObservableObject {
     @Published var isConnected = false
     @Published var isCapturing = false
+    @Published var isMinimized = false
+    @Published var hasUnreadAnswer = false
     @Published var provider: String = "claude"
     @Published var model: String = "haiku"
     @Published var availableProviders: [String] = ["claude", "codex", "cursor"]
@@ -50,6 +70,28 @@ final class BackendClient: ObservableObject {
         "cursor": ["auto", "sonnet-4", "gpt-5"]
     ]
     @Published var autoAnswer: Bool = true
+    @Published var sttLanguage: String = "auto"
+    @Published var preferredLanguages: [String] = ["uk", "en"]
+    @Published var availableLanguages: [String: String] = [
+        "auto": "Auto-detect",
+        "uk": "Ukrainian",
+        "en": "English",
+        "de": "German",
+        "pl": "Polish",
+        "es": "Spanish",
+        "fr": "French",
+        "it": "Italian",
+        "pt": "Portuguese",
+        "nl": "Dutch",
+        "cs": "Czech",
+        "ja": "Japanese",
+        "ko": "Korean",
+        "zh": "Chinese",
+        "tr": "Turkish",
+        "ar": "Arabic",
+        "hi": "Hindi"
+    ]
+    @Published var sttProfile: String = "fast"
     @Published var vaultPath: String?
     @Published var indexedNotes: Int = 0
     @Published var activeScreenSummary: String = "Waiting for screen..."
@@ -57,6 +99,9 @@ final class BackendClient: ObservableObject {
     @Published var answers: [AnswerTurn] = []
     @Published var vaultNotes: [VaultNoteItem] = []
     @Published var knowledgeTurns: [KnowledgeTurn] = []
+    @Published var todos: [TodoItemModel] = []
+    @Published var isExtractingTodos: Bool = false
+    @Published var chatTurns: [ChatTurn] = []
     @Published var statusBanner: String?
 
     private let url: URL
@@ -209,6 +254,23 @@ final class BackendClient: ObservableObject {
         ])
     }
 
+    func setSttConfig(language: String? = nil, preferredLanguages: [String]? = nil, profile: String? = nil) {
+        var payload: [String: Any] = ["type": "set_stt_config"]
+        if let language {
+            self.sttLanguage = language
+            payload["language"] = language
+        }
+        if let preferredLanguages {
+            self.preferredLanguages = preferredLanguages
+            payload["preferred_languages"] = preferredLanguages
+        }
+        if let profile {
+            self.sttProfile = profile
+            payload["profile"] = profile
+        }
+        sendPayload(payload)
+    }
+
     func setVaultPath(_ path: String) {
         sendPayload([
             "type": "set_vault_path",
@@ -252,6 +314,59 @@ final class BackendClient: ObservableObject {
         ])
     }
 
+    func requestTodosList() {
+        sendPayload(["type": "list_todos"])
+    }
+
+    func addTodo(_ text: String, source: String = "manual") {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sendPayload([
+            "type": "add_todo",
+            "text": trimmed,
+            "source": source
+        ])
+    }
+
+    func toggleTodo(id: String) {
+        sendPayload([
+            "type": "toggle_todo",
+            "id": id
+        ])
+    }
+
+    func deleteTodo(id: String) {
+        sendPayload([
+            "type": "delete_todo",
+            "id": id
+        ])
+    }
+
+    func clearCompletedTodos() {
+        sendPayload(["type": "clear_completed_todos"])
+    }
+
+    func extractMeetingTodos() {
+        isExtractingTodos = true
+        sendPayload(["type": "extract_meeting_todos"])
+    }
+
+    func sendChatMessage(_ prompt: String, useBrain: Bool = true, includeScreen: Bool = false) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sendPayload([
+            "type": "chat_send",
+            "prompt": trimmed,
+            "use_brain": useBrain,
+            "include_screen": includeScreen
+        ])
+    }
+
+    func resetChat() {
+        chatTurns.removeAll()
+        sendPayload(["type": "chat_reset"])
+    }
+
     private func sendPayload(_ dict: [String: Any]) {
         guard let task = webSocketTask,
               let data = try? JSONSerialization.data(withJSONObject: dict),
@@ -283,6 +398,14 @@ final class BackendClient: ObservableObject {
                 self.availableModels = models
             }
             if let auto = obj["auto_answer"] as? Bool { self.autoAnswer = auto }
+            if let lang = obj["stt_language"] as? String { self.sttLanguage = lang }
+            if let pref = obj["preferred_languages"] as? [String], !pref.isEmpty {
+                self.preferredLanguages = pref
+            }
+            if let availLangs = obj["available_languages"] as? [String: String], !availLangs.isEmpty {
+                self.availableLanguages = availLangs
+            }
+            if let prof = obj["stt_profile"] as? String { self.sttProfile = prof }
             self.vaultPath = obj["vault_path"] as? String
             if let count = obj["indexed_notes"] as? Int { self.indexedNotes = count }
 
@@ -311,6 +434,9 @@ final class BackendClient: ObservableObject {
             let reason = (obj["trigger_reason"] as? String) ?? ""
             let question = (obj["question"] as? String) ?? ""
             let notes = (obj["cited_notes"] as? [String]) ?? []
+            if isMinimized {
+                hasUnreadAnswer = true
+            }
             answers.append(
                 AnswerTurn(
                     id: turnId,
@@ -406,6 +532,61 @@ final class BackendClient: ObservableObject {
             }
             knowledgeTurns[idx].isStreaming = false
             knowledgeTurns[idx].latencyMs = obj["latency_ms"] as? Int
+
+        case "todos_update":
+            if let extracting = obj["extracting"] as? Bool {
+                isExtractingTodos = extracting
+            }
+            if let rawTodos = obj["todos"] as? [[String: Any]] {
+                todos = rawTodos.compactMap { item in
+                    guard let id = item["id"] as? String,
+                          let text = item["text"] as? String
+                    else { return nil }
+                    return TodoItemModel(
+                        id: id,
+                        text: text,
+                        done: (item["done"] as? Bool) ?? false,
+                        source: (item["source"] as? String) ?? "manual",
+                        date: (item["date"] as? String) ?? ""
+                    )
+                }
+            }
+            if let added = obj["added_count"] as? Int, added > 0 {
+                statusBanner = added == 1 ? "Added 1 task to Tasks.md" : "Added \(added) tasks to Tasks.md"
+            }
+
+        case "chat_start":
+            guard let turnId = obj["turn_id"] as? String else { return }
+            let turn = ChatTurn(
+                id: turnId,
+                provider: (obj["provider"] as? String) ?? provider,
+                prompt: (obj["prompt"] as? String) ?? "",
+                citedNotes: (obj["cited_notes"] as? [String]) ?? [],
+                text: "",
+                isStreaming: true,
+                latencyMs: nil
+            )
+            chatTurns.append(turn)
+
+        case "chat_delta":
+            guard let turnId = obj["turn_id"] as? String,
+                  let delta = obj["delta"] as? String,
+                  let idx = chatTurns.firstIndex(where: { $0.id == turnId })
+            else { return }
+            chatTurns[idx].text += delta
+
+        case "chat_done":
+            guard let turnId = obj["turn_id"] as? String,
+                  let idx = chatTurns.firstIndex(where: { $0.id == turnId })
+            else { return }
+            if let full = obj["full_text"] as? String, !full.isEmpty {
+                chatTurns[idx].text = full
+            }
+            chatTurns[idx].isStreaming = false
+            chatTurns[idx].latencyMs = obj["latency_ms"] as? Int
+
+        case "chat_cleared":
+            chatTurns.removeAll()
 
         case "error":
             if let msg = obj["message"] as? String {

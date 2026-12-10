@@ -18,12 +18,20 @@ from brain_copilot.agents.base import AssistantProvider, AssistantRequest, creat
 from brain_copilot.agents.knowledge_agent import KnowledgeVaultAgent
 from brain_copilot.audio.stt_engine import DualChannelSTTEngine, Transcriber
 from brain_copilot.brain.obsidian_index import ObsidianIndex
+from brain_copilot.brain.todo_store import (
+    ObsidianTodoStore,
+    detect_inline_todo_intent,
+    parse_extracted_todos,
+)
 from brain_copilot.config import (
     PROVIDER_MODELS,
+    STT_LANGUAGE_LABELS,
+    STT_MODELS,
     AppConfig,
     ProviderName,
     detect_available_providers,
     load_config,
+    persist_config_values,
     persist_vault_path,
 )
 from brain_copilot.context.trigger import (
@@ -35,20 +43,31 @@ from brain_copilot.context.trigger import (
     select_vault_relevance_threshold,
 )
 from brain_copilot.schemas import (
+    AddTodoMessage,
     AnswerCancelledMessage,
     AnswerDeltaMessage,
     AnswerDoneMessage,
     AnswerStartMessage,
     AudioChunkMessage,
+    ChatClearedMessage,
+    ChatDeltaMessage,
+    ChatDoneMessage,
+    ChatResetMessage,
+    ChatSendMessage,
+    ChatStartMessage,
+    ClearCompletedTodosMessage,
     ClientMessage,
     DeleteNoteMessage,
+    DeleteTodoMessage,
     ErrorMessage,
+    ExtractMeetingTodosMessage,
     KnowledgeAskMessage,
     KnowledgeDeltaMessage,
     KnowledgeDoneMessage,
     KnowledgeNotesMessage,
     KnowledgeStartMessage,
     ListNotesMessage,
+    ListTodosMessage,
     ManualAskMessage,
     NotesSavedMessage,
     PingMessage,
@@ -60,8 +79,12 @@ from brain_copilot.schemas import (
     SetAutoAnswerMessage,
     SetListeningMessage,
     SetProviderMessage,
+    SetSttConfigMessage,
     SetVaultPathMessage,
     StatusMessage,
+    TodoItemSchema,
+    TodosUpdateMessage,
+    ToggleTodoMessage,
     TranscriptMessage,
     VaultNoteMeta,
 )
@@ -92,7 +115,11 @@ class MeetingSession:
         self.available_providers: list[ProviderName] = detect_available_providers()
         self.auto_answer: bool = config.auto_answer
         self.listening: bool = True
-        self.system_prompt: str = build_system_prompt(config.user_name, config.user_bio)
+        self.system_prompt: str = build_system_prompt(
+            config.user_name,
+            config.user_bio,
+            config.preferred_languages,
+        )
 
         self.stt = DualChannelSTTEngine(config, transcriber=transcriber)
         self.trigger = QuestionTriggerEngine(
@@ -100,6 +127,7 @@ class MeetingSession:
             user_name=config.user_name,
         )
         self.obsidian: ObsidianIndex | None = None
+        self.todo_store: ObsidianTodoStore | None = None
         self.screen: ScreenContext = ScreenContext()
         self._last_sent_frame_hash: str = ""
         self.qa_history: list[tuple[str, str]] = []
@@ -109,6 +137,8 @@ class MeetingSession:
         self._active_task: asyncio.Task[None] | None = None
         self._active_turn_id: str | None = None
         self._knowledge_task: asyncio.Task[None] | None = None
+        self._chat_task: asyncio.Task[None] | None = None
+        self.chat_history: list[tuple[str, str]] = []
         self._stt_tasks: set[asyncio.Task[None]] = set()
         self._clients: set[WebSocket] = set()
         self._started = False
@@ -149,6 +179,7 @@ class MeetingSession:
         count = index.sync()
         index.start_watching()
         self.obsidian = index
+        self.todo_store = ObsidianTodoStore(resolved)
         logger.info("Indexed %d Obsidian notes from %s", count, resolved)
 
     async def shutdown(self) -> None:
@@ -156,6 +187,8 @@ class MeetingSession:
             self._active_task.cancel()
         if self._knowledge_task and not self._knowledge_task.done():
             self._knowledge_task.cancel()
+        if self._chat_task and not self._chat_task.done():
+            self._chat_task.cancel()
         await self.provider.close()
         if self.obsidian is not None:
             self.obsidian.close()
@@ -168,6 +201,9 @@ class MeetingSession:
             return self.config.codex_model or "auto"
         return self.config.cursor_model or "auto"
 
+    def _active_stt_profile(self) -> str:
+        return "accurate" if "large" in self.config.stt_model else "fast"
+
     def build_status(self) -> StatusMessage:
         return StatusMessage(
             provider=self.provider.name,
@@ -178,6 +214,10 @@ class MeetingSession:
             vault_path=str(self.config.obsidian_vault_path) if self.config.obsidian_vault_path else None,
             indexed_notes=self.obsidian.note_count() if self.obsidian else 0,
             stt_ready=True,
+            stt_language=self.config.stt_language or "auto",
+            preferred_languages=list(self.config.preferred_languages),
+            available_languages=dict(STT_LANGUAGE_LABELS),
+            stt_profile=self._active_stt_profile(),
             meeting_active=self.listening,
         )
 
@@ -185,10 +225,22 @@ class MeetingSession:
         raw = self.obsidian.list_notes() if self.obsidian else []
         return KnowledgeNotesMessage(notes=[VaultNoteMeta(**item) for item in raw])
 
+    def build_todos_update(self, *, extracting: bool = False, added_count: int = 0) -> TodosUpdateMessage:
+        items = self.todo_store.list_todos() if self.todo_store else []
+        return TodosUpdateMessage(
+            todos=[
+                TodoItemSchema(id=t.id, text=t.text, done=t.done, source=t.source, date=t.date)
+                for t in items
+            ],
+            extracting=extracting,
+            added_count=added_count,
+        )
+
     async def register_client(self, ws: WebSocket) -> None:
         self._clients.add(ws)
         await self._send_ws(ws, self.build_status())
         await self._send_ws(ws, self.build_notes_list())
+        await self._send_ws(ws, self.build_todos_update())
 
     def unregister_client(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
@@ -234,6 +286,8 @@ class MeetingSession:
             await self.broadcast(self.build_status())
         elif isinstance(msg, SetListeningMessage):
             await self._handle_set_listening(msg)
+        elif isinstance(msg, SetSttConfigMessage):
+            await self._handle_set_stt_config(msg)
         elif isinstance(msg, SetVaultPathMessage):
             await self._handle_set_vault_path(msg)
         elif isinstance(msg, ResetMeetingMessage):
@@ -246,6 +300,62 @@ class MeetingSession:
             await self._send_ws(ws, self.build_notes_list())
         elif isinstance(msg, DeleteNoteMessage):
             await self._handle_delete_note(msg)
+        elif isinstance(msg, ListTodosMessage):
+            await self._send_ws(ws, self.build_todos_update())
+        elif isinstance(msg, AddTodoMessage):
+            await self._handle_add_todo(msg)
+        elif isinstance(msg, ToggleTodoMessage):
+            await self._handle_toggle_todo(msg)
+        elif isinstance(msg, DeleteTodoMessage):
+            await self._handle_delete_todo(msg)
+        elif isinstance(msg, ClearCompletedTodosMessage):
+            await self._handle_clear_completed_todos()
+        elif isinstance(msg, ExtractMeetingTodosMessage):
+            await self._handle_extract_meeting_todos()
+        elif isinstance(msg, ChatSendMessage):
+            await self._handle_chat_send(msg)
+        elif isinstance(msg, ChatResetMessage):
+            await self._handle_chat_reset()
+
+    async def _handle_set_stt_config(self, msg: SetSttConfigMessage) -> None:
+        new_model = STT_MODELS.get(msg.profile) if msg.profile else None
+        self.stt.configure_stt(
+            model=new_model,
+            language=msg.language,
+            update_language=msg.language is not None,
+            preferred_languages=msg.preferred_languages,
+        )
+        # Refresh dynamic language guidance in system prompt when preferred_languages changes
+        if msg.preferred_languages is not None:
+            self.system_prompt = build_system_prompt(
+                self.config.user_name,
+                self.config.user_bio,
+                self.config.preferred_languages,
+            )
+            if self.config.stt_backend != "mock":
+                try:
+                    await self.provider.close()
+                    await self.provider.start_session(self.system_prompt)
+                except Exception as exc:
+                    logger.warning("Failed to refresh provider session for new languages: %s", exc)
+
+        # Persist language preferences cleanly when running outside mock tests
+        if self.config.stt_backend != "mock":
+            to_save: dict[str, str | list[str]] = {}
+            if msg.language is not None:
+                to_save["stt_language"] = self.config.stt_language or "auto"
+            if msg.preferred_languages is not None:
+                to_save["preferred_languages"] = list(self.config.preferred_languages)
+            if new_model:
+                to_save["stt_model"] = new_model
+            if to_save:
+                persist_config_values(to_save, self.config.config_path)
+
+        if new_model and self.config.stt_backend != "mock":
+            warm_task = asyncio.create_task(self.stt.warmup())
+            self._stt_tasks.add(warm_task)
+            warm_task.add_done_callback(self._stt_tasks.discard)
+        await self.broadcast(self.build_status())
 
     async def _handle_set_listening(self, msg: SetListeningMessage) -> None:
         self.listening = msg.live
@@ -343,6 +453,28 @@ class MeetingSession:
             return
 
         question = (msg.prompt or "").strip()
+        if question and self.todo_store is not None:
+            inline_task = detect_inline_todo_intent(question)
+            if inline_task:
+                _, added = self.todo_store.add_todos([inline_task], source="chat")
+                if self.obsidian is not None and self.todo_store.file_path.exists():
+                    self.obsidian.index_file(self.todo_store.file_path)
+                await self.broadcast(self.build_todos_update(added_count=added))
+                await self.broadcast(self.build_status())
+                await self.broadcast(self.build_notes_list())
+                turn_id = uuid.uuid4().hex[:10]
+                confirm = f"Added to To-Do list (`Tasks.md`): **{inline_task}**"
+                await self.broadcast(
+                    AnswerStartMessage(
+                        turn_id=turn_id,
+                        provider=self.provider.name,
+                        trigger_reason="todo_added",
+                        question=question,
+                        cited_notes=["Tasks"],
+                    )
+                )
+                await self.broadcast(AnswerDoneMessage(turn_id=turn_id, full_text=confirm, latency_ms=5))
+                return
         if not question:
             recent = self.stt.transcript.recent()
             them_lines = [e.text for e in recent if e.channel == "them"]
@@ -396,6 +528,7 @@ class MeetingSession:
                 persist_vault_path(self.config.obsidian_vault_path, self.config.config_path)
             await self.broadcast(self.build_status())
             await self.broadcast(self.build_notes_list())
+            await self.broadcast(self.build_todos_update())
         except Exception as exc:
             await self.broadcast(ErrorMessage(message=str(exc)))
 
@@ -439,8 +572,212 @@ class MeetingSession:
             self.obsidian.trash_note(msg.rel_path)
             await self.broadcast(self.build_status())
             await self.broadcast(self.build_notes_list())
+            await self.broadcast(self.build_todos_update())
         except Exception as exc:
             await self.broadcast(ErrorMessage(message=f"Could not delete note: {exc}"))
+
+    async def _sync_todo_file(self) -> None:
+        if self.obsidian is not None and self.todo_store is not None and self.todo_store.file_path.exists():
+            self.obsidian.index_file(self.todo_store.file_path)
+
+    async def _handle_add_todo(self, msg: AddTodoMessage) -> None:
+        if self.todo_store is None:
+            await self.broadcast(ErrorMessage(message="No Obsidian vault configured."))
+            return
+        _, added = self.todo_store.add_todos([msg.text], source=msg.source)
+        await self._sync_todo_file()
+        await self.broadcast(self.build_todos_update(added_count=added))
+        await self.broadcast(self.build_status())
+        await self.broadcast(self.build_notes_list())
+
+    async def _handle_toggle_todo(self, msg: ToggleTodoMessage) -> None:
+        if self.todo_store is None:
+            return
+        self.todo_store.toggle_todo(msg.id)
+        await self._sync_todo_file()
+        await self.broadcast(self.build_todos_update())
+
+    async def _handle_delete_todo(self, msg: DeleteTodoMessage) -> None:
+        if self.todo_store is None:
+            return
+        self.todo_store.delete_todo(msg.id)
+        await self._sync_todo_file()
+        await self.broadcast(self.build_todos_update())
+
+    async def _handle_clear_completed_todos(self) -> None:
+        if self.todo_store is None:
+            return
+        self.todo_store.clear_completed()
+        await self._sync_todo_file()
+        await self.broadcast(self.build_todos_update())
+
+    async def _handle_extract_meeting_todos(self) -> None:
+        if self.todo_store is None:
+            await self.broadcast(ErrorMessage(message="No Obsidian vault configured."))
+            return
+
+        transcript_lines = [e.format_line() for e in self.stt.transcript.all_entries()]
+        qa_lines = [f"Q: {q}\nA: {a}" for q, a in self.qa_history[-10:]]
+        if not transcript_lines and not qa_lines:
+            await self.broadcast(ErrorMessage(message="No meeting transcript or chat captured yet to extract tasks from."))
+            return
+
+        async def _extract() -> None:
+            await self.broadcast(self.build_todos_update(extracting=True))
+            existing_titles = [t.text for t in self.todo_store.list_todos()] if self.todo_store else []
+            prompt = (
+                "Extract concrete, actionable TO-DO items for the user from this meeting transcript and Q&A.\n"
+                "Rules:\n"
+                "- Output ONLY a Markdown checklist (`- [ ] ...`), one concise task per line, in the same language as the meeting.\n"
+                "- Include owner/person or deadline if mentioned.\n"
+                "- Skip generic discussion points that are not action items.\n"
+                "- Do not repeat tasks already in [EXISTING TASKS].\n"
+                "- If there are no concrete action items, reply with `NONE`.\n\n"
+                f"[EXISTING TASKS]\n" + ("\n".join(f"- {t}" for t in existing_titles) or "(none)") + "\n\n"
+                f"[TRANSCRIPT]\n" + ("\n".join(transcript_lines[-80:]) or "(none)") + "\n\n"
+                f"[Q&A HIGHLIGHTS]\n" + ("\n\n".join(qa_lines) or "(none)")
+            )
+            chunks: list[str] = []
+            try:
+                req = AssistantRequest(prompt=prompt, system_prompt=self.system_prompt)
+                async for delta in self.provider.ask_stream(req):
+                    chunks.append(delta)
+                raw = "".join(chunks)
+                extracted = parse_extracted_todos(raw)
+                added = 0
+                if extracted and self.todo_store is not None:
+                    _, added = self.todo_store.add_todos(extracted, source="meeting")
+                    await self._sync_todo_file()
+                await self.broadcast(self.build_todos_update(extracting=False, added_count=added))
+                await self.broadcast(self.build_status())
+                await self.broadcast(self.build_notes_list())
+            except Exception as exc:
+                logger.exception("Failed to extract meeting todos: %s", exc)
+                await self.broadcast(self.build_todos_update(extracting=False))
+                await self.broadcast(ErrorMessage(message=f"Could not extract tasks: {exc}"))
+
+        task = asyncio.create_task(_extract())
+        self._stt_tasks.add(task)
+        task.add_done_callback(self._stt_tasks.discard)
+
+    async def _handle_chat_reset(self) -> None:
+        if self._chat_task and not self._chat_task.done():
+            self._chat_task.cancel()
+        self.chat_history.clear()
+        await self.broadcast(ChatClearedMessage())
+
+    async def _handle_chat_send(self, msg: ChatSendMessage) -> None:
+        prompt = msg.prompt.strip()
+        if not prompt:
+            return
+
+        # Fast-path explicit inline to-do commands right from personal Chat
+        if self.todo_store is not None:
+            inline_task = detect_inline_todo_intent(prompt)
+            if inline_task:
+                _, added = self.todo_store.add_todos([inline_task], source="chat")
+                await self._sync_todo_file()
+                await self.broadcast(self.build_todos_update(added_count=added))
+                await self.broadcast(self.build_status())
+                await self.broadcast(self.build_notes_list())
+                turn_id = uuid.uuid4().hex[:10]
+                confirm = f"Added to To-Do list (`Tasks.md`): **{inline_task}**"
+                self.chat_history.append((prompt, confirm))
+                await self.broadcast(
+                    ChatStartMessage(
+                        turn_id=turn_id,
+                        provider=self.provider.name,
+                        prompt=prompt,
+                        cited_notes=["Tasks"],
+                    )
+                )
+                await self.broadcast(ChatDoneMessage(turn_id=turn_id, full_text=confirm, latency_ms=5))
+                return
+
+        if self._chat_task and not self._chat_task.done():
+            self._chat_task.cancel()
+
+        vault_hits = []
+        if msg.use_brain and self.obsidian is not None:
+            min_rel = select_vault_relevance_threshold(prompt)
+            vault_hits = self.obsidian.search(
+                prompt,
+                top_k=self.config.obsidian_top_k,
+                min_relevance=min_rel,
+            )
+        cited_notes = [h.title for h in vault_hits]
+
+        sections: list[str] = [
+            "Mode: Direct 1-on-1 personal chat with the user (NOT a live meeting cue). "
+            "Reply naturally, clearly, and helpfully in the same language as the user's message. "
+            "Use clean Markdown formatting when useful."
+        ]
+        if vault_hits:
+            notes_block = "\n\n".join(
+                f"### [[{h.title}]] ({h.rel_path})\n{h.snippet}" for h in vault_hits
+            )
+            sections.append(f"[RELEVANT OBSIDIAN NOTES]\n{notes_block}")
+
+        screen_b64: str | None = None
+        screen_path: Path | None = None
+        if msg.include_screen and (self.screen.ocr_text or self.screen.image_jpeg_b64):
+            header = f"{self.screen.app_name} — {self.screen.window_title}".strip(" —")
+            ocr = self.screen.ocr_text.strip()[:1800]
+            sections.append(f"[CURRENT SCREEN: {header}]\n{ocr or '(image attached)'}")
+            screen_b64 = self.screen.image_jpeg_b64
+            screen_path = self.screen.image_path
+
+        if self.chat_history:
+            recent_turns = "\n\n".join(
+                f"User: {u}\nAssistant: {a}" for u, a in self.chat_history[-10:]
+            )
+            sections.append(f"[RECENT CHAT HISTORY]\n{recent_turns}")
+
+        sections.append(f"[USER MESSAGE]\n{prompt}")
+        full_prompt = "\n\n".join(sections)
+
+        turn_id = uuid.uuid4().hex[:10]
+        provider = self.provider
+        req = AssistantRequest(
+            prompt=full_prompt,
+            system_prompt=self.system_prompt,
+            image_jpeg_b64=screen_b64,
+            image_path=screen_path,
+        )
+
+        async def _run_chat() -> None:
+            started = time.perf_counter()
+            chunks: list[str] = []
+            await self.broadcast(
+                ChatStartMessage(
+                    turn_id=turn_id,
+                    provider=provider.name,
+                    prompt=prompt,
+                    cited_notes=cited_notes,
+                )
+            )
+            try:
+                async for delta in provider.ask_stream(req):
+                    chunks.append(delta)
+                    await self.broadcast(ChatDeltaMessage(turn_id=turn_id, delta=delta))
+                full_text = "".join(chunks).strip()
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                if full_text:
+                    self.chat_history.append((prompt, full_text))
+                    if len(self.chat_history) > 30:
+                        self.chat_history = self.chat_history[-30:]
+                await self.broadcast(
+                    ChatDoneMessage(turn_id=turn_id, full_text=full_text, latency_ms=latency_ms)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("Personal chat failed: %s", exc)
+                await self.broadcast(ErrorMessage(message=f"Chat error: {exc}"))
+
+        self._chat_task = asyncio.create_task(_run_chat())
+        if self.config.stt_backend == "mock":
+            await self._chat_task
 
     async def _handle_knowledge_ask(self, msg: KnowledgeAskMessage) -> None:
         if self.obsidian is None or self.config.obsidian_vault_path is None:
@@ -449,6 +786,28 @@ class MeetingSession:
         prompt = msg.prompt.strip()
         if not prompt:
             return
+
+        # Fast-path explicit inline to-do commands from Knowledge chat too
+        if self.todo_store is not None:
+            inline_task = detect_inline_todo_intent(prompt)
+            if inline_task:
+                _, added = self.todo_store.add_todos([inline_task], source="chat")
+                await self._sync_todo_file()
+                await self.broadcast(self.build_todos_update(added_count=added))
+                await self.broadcast(self.build_status())
+                await self.broadcast(self.build_notes_list())
+                turn_id = uuid.uuid4().hex[:10]
+                await self.broadcast(
+                    KnowledgeStartMessage(turn_id=turn_id, provider=self.provider.name, prompt=prompt)
+                )
+                await self.broadcast(
+                    KnowledgeDoneMessage(
+                        turn_id=turn_id,
+                        full_text=f"Added to `Tasks.md`: **{inline_task}**",
+                        latency_ms=5,
+                    )
+                )
+                return
 
         if self._knowledge_task and not self._knowledge_task.done():
             self._knowledge_task.cancel()
@@ -508,6 +867,7 @@ class MeetingSession:
                 )
                 await self.broadcast(self.build_status())
                 await self.broadcast(self.build_notes_list())
+                await self.broadcast(self.build_todos_update())
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

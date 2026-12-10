@@ -152,12 +152,12 @@ def test_proactive_coach_and_russian_questions() -> None:
     # Cooldown prevents spam right after
     assert not trig.should_emit_proactive_coach(now=15.0)
 
-    # Russian question from [Them] triggers direct answer
-    d_ru = trig.evaluate_utterance(
-        TranscriptEntry("3", "them", "Как лучше сделать авторизацию в этом приложении", 40.0),
+    # Ukrainian question from [Them] triggers direct answer
+    d_uk = trig.evaluate_utterance(
+        TranscriptEntry("3", "them", "Як краще побудувати авторизацію в цьому проєкті", 40.0),
         now=40.0,
     )
-    assert d_ru.should_answer
+    assert d_uk.should_answer
 
     action_turn = assemble_action_prompt(
         action="suggest_questions",

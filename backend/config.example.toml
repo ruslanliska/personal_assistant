@@ -22,7 +22,8 @@ obsidian_top_k = 5
 # Local Apple Silicon speech-to-text
 stt_backend = "mlx_whisper"
 stt_model = "mlx-community/whisper-small-mlx-q4"
-# stt_language = "en"
+# stt_language = "auto"  # or any ISO-639-1 code: "uk", "en", "de", "pl", ...
+preferred_languages = ["uk", "en"]
 
 # Voice activity detection & auto-trigger tuning
 vad_rms_threshold = 0.005

@@ -16,14 +16,26 @@ logger = logging.getLogger(__name__)
 _STREAM_LIMIT = 10 * 1024 * 1024
 
 
-def build_knowledge_system_prompt(vault_path: Path, user_name: str = "") -> str:
+def build_knowledge_system_prompt(
+    vault_path: Path,
+    user_name: str = "",
+    preferred_languages: list[str] | None = None,
+) -> str:
+    from brain_copilot.config import STT_LANGUAGE_LABELS
+
     owner = f" for {user_name}" if user_name else ""
+    lang_names = [
+        STT_LANGUAGE_LABELS.get(code.lower(), code)
+        for code in (preferred_languages or [])
+        if code and code.lower() != "auto"
+    ]
+    lang_note = f" (user's preferred languages: {', '.join(lang_names)})" if lang_names else ""
     return (
         f"You are the Obsidian Brain Curator{owner}.\n"
         f"Your working directory is the user's Obsidian vault: {vault_path}\n\n"
         "Your job is to help the user teach, expand, update, clean, deduplicate, and organize their Obsidian Markdown vault.\n"
         "Rules:\n"
-        "1. Always reply in the SAME language the user writes in (e.g., Russian or English).\n"
+        f"1. Always reply and write notes in the SAME language the user writes in{lang_note}.\n"
         "2. Directly create, edit, and organize `.md` files inside this vault using your file tools. Never touch files outside this vault.\n"
         "3. Use clean Obsidian conventions: concise YAML frontmatter (`tags: [...]`), clear H1/H2 headings, bullet lists, and `[[Wikilinks]]` between related notes.\n"
         "4. To safely delete/remove an obsolete or duplicate note, replace its entire contents with a single line: `<!-- DELETE_NOTE -->` (the system will automatically move it into `.trash/`).\n"
@@ -117,7 +129,11 @@ class KnowledgeVaultAgent:
         meeting_context: str | None = None,
     ) -> AsyncIterator[str]:
         async with self._lock:
-            sys_prompt = build_knowledge_system_prompt(vault_path, self.config.user_name)
+            sys_prompt = build_knowledge_system_prompt(
+                vault_path,
+                self.config.user_name,
+                self.config.preferred_languages,
+            )
             user_prompt = instruction.strip()
             if meeting_context:
                 user_prompt = (

@@ -13,9 +13,11 @@ Audio capture, speech-to-text, screen OCR, and Obsidian indexing all run **100% 
 - **Fast local Apple Silicon STT**: Runs `mlx-whisper` (`mlx-community/whisper-small-mlx-q4`) locally on Metal GPU with cross-channel speaker echo suppression and 450ms VAD segmentation.
 - **Pluggable CLI answering agents**: Switch live between **Claude** (default, warm persistent `stream-json` session on `haiku` for low latency, switchable to `sonnet`/`opus`), **Codex** (`codex exec --json` + `resume`), and **Cursor** (`cursor agent -p --mode ask`).
 - **Smart Knowledge Gating + Rich Answers**: Automatically detects whether a question needs your personal Obsidian notes (CV, projects, team decisions) or is a general/technical question — omitting unrelated notes on technical topics and providing structured, thorough answers starting with a 1–2 sentence TL;DR.
-- **Live AI Meeting Coach**: Auto-generates periodic **Notes + What to Ask** cards as a conversation flows, plus one-click **`What to ask?`**, **`AI Notes`**, and **`Risks / Clarify`** chips (works in English, Russian, and multilingual calls).
-- **Knowledge Tab (Obsidian Brain Curator)**: Browse, search, open, or safely trash notes (`.trash/`), and ask your active CLI agent in plain language to add notes, extract facts from the current meeting (`Learn from meeting`), clean duplicates, and link notes with `[[wikilinks]]`.
-- **Live / Offline Mode**: One click or `Cmd+Shift+L` immediately shuts off microphone, system audio, and screen capture.
+- **Live AI Meeting Coach**: Auto-generates periodic **Notes + What to Ask** cards as a conversation flows, plus one-click **`What to ask?`**, **`AI Notes`**, and **`Risks / Clarify`** chips (tuned for **Ukrainian & English** calls).
+- **Mini-Companion Dot Mode**: Click the cat icon in the HUD header to shrink the overlay into a tiny `50×50` floating glowing orb (green when live, gray when offline, cyan when an answer arrives); click once to expand back.
+- **To-Do List (`Tasks.md`)**: Capture tasks directly from **Live / Brain chat** (`todo: ...`, `remind me to ...`, `додай задачу ...`), extract action items from the live meeting with one click (**`+ To-Dos`** / **`Extract from meeting`**), or manage them in the **To-Do** tab — synced two-way with native Obsidian checkboxes in `<vault>/Tasks.md`.
+- **Brain Tab (Obsidian Curator)**: Browse, search, open, or safely trash notes (`.trash/`), and ask your active CLI agent in plain language to add notes, extract facts from the current meeting (`Learn from meeting`), clean duplicates, and link notes with `[[wikilinks]]`.
+- **Quick Capture Pause**: Press `Cmd+Shift+L` (or use the menu bar item) anytime to pause or resume microphone, system audio, and screen capture.
 
 ---
 
@@ -75,21 +77,29 @@ Audio capture, speech-to-text, screen OCR, and Obsidian indexing all run **100% 
 ### Global Keyboard Shortcuts
 
 - **`Cmd + Shift + Space`** — Force an instant answer from the latest transcript + current screen + relevant Obsidian notes.
-- **`Cmd + Shift + L`** — Toggle **Live** / **Offline** mode (turns mic, system audio, and screen capture off immediately).
+- **`Cmd + Shift + L`** — Pause or resume audio & screen capture.
 - **`Cmd + Shift + H`** — Show or hide the floating HUD.
 
 ### Tabs
 
 1. **`Live`**:
    - Newest answers and AI Coach cards always appear **at the top** so the opening takeaway stays in view.
-   - Quick chips: **`What to ask?`**, **`AI Notes`**, and **`Risks / Clarify`**.
+   - Quick chips: **`What to ask?`**, **`AI Notes`**, **`Risks`**, and **`+ To-Dos`** (extracts action items from the live meeting).
    - Collapsible **Live Transcript** strip showing `[Them]` and `[Me]` utterances.
    - Click the **Save** icon in the header anytime to export Q&A highlights and the full transcript to `<vault>/Meetings/YYYY-MM-DD-HHMM-*.md`.
-2. **`Knowledge`**:
+2. **`Chat`**:
+   - Dedicated private 1-on-1 personal chat with your active CLI agent (`Claude` / `Codex` / `Cursor`), working anytime in both Live and Offline mode.
+   - Toggle **Brain** (pull relevant Obsidian notes when helpful) or **Screen** (attach current screen context), copy replies, and add tasks inline (`todo: ...`, `remind me to ...`, `додай задачу ...`).
+3. **`To-Do`**:
+   - Manage your checklist stored as native Obsidian checkboxes (`- [ ]` / `- [x]`) in `<vault>/Tasks.md`.
+   - Automatically captures tasks typed into Live, Chat, or Brain (`todo: ...`, `add task ...`, `remind me to ...`, `додай задачу ...`, `нагадай ...`).
+   - One-click **`Extract from meeting`** pulls concrete action items from the live transcript + Q&A without duplicating existing items.
+4. **`Brain`**:
    - Search and filter notes in your vault, open any note directly, or move notes to `<vault>/.trash/`.
    - Type natural-language instructions to teach or curate your brain (e.g., *"Add my recent project experience..."*, *"Clean up duplicates and connect notes with wikilinks"*), or use **`Learn from meeting`**, **`Clean & organize`**, and **`Vault summary`**.
 3. **`Settings`**:
    - Switch active CLI provider (**Claude** / **Codex** / **Cursor**) and model (`haiku`, `sonnet`, `opus`, etc.).
+   - Configure **Speech & Languages** dynamically: choose **Active Mode** (`Auto-detect` or any language), add/remove **Preferred Languages** (e.g. `uk`, `en`, `de`, `pl`, or any custom ISO code), and switch **Whisper STT Profile** (`Fast (small)` vs `Accurate (v3-turbo)`).
    - Toggle **Auto-Answer & Proactive Coach**.
    - Change or open your Obsidian vault folder.
 

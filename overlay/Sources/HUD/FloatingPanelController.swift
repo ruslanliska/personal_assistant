@@ -9,6 +9,9 @@ final class StealthHUDPanel: NSPanel {
 @MainActor
 final class FloatingPanelController {
     private let panel: StealthHUDPanel
+    private var expandedSize = NSSize(width: 440, height: 560)
+    private let dotSize = NSSize(width: 50, height: 50)
+    private(set) var isMinimized = false
 
     init<Content: View>(rootView: Content) {
         let initialRect = NSRect(x: 0, y: 0, width: 440, height: 560)
@@ -26,6 +29,7 @@ final class FloatingPanelController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
+        panel.standardWindowButton(.closeButton)?.isHidden = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.isMovableByWindowBackground = true
@@ -53,6 +57,38 @@ final class FloatingPanelController {
 
     var isVisible: Bool {
         panel.isVisible
+    }
+
+    func setMinimized(_ minimized: Bool) {
+        guard minimized != isMinimized else { return }
+        isMinimized = minimized
+        let current = panel.frame
+
+        if minimized {
+            expandedSize = current.size
+            panel.minSize = dotSize
+            panel.maxSize = dotSize
+            panel.styleMask.remove(.resizable)
+            let newOrigin = NSPoint(
+                x: current.maxX - dotSize.width,
+                y: current.maxY - dotSize.height
+            )
+            panel.setFrame(NSRect(origin: newOrigin, size: dotSize), display: true, animate: true)
+        } else {
+            panel.minSize = NSSize(width: 360, height: 360)
+            panel.maxSize = NSSize(width: 1400, height: 1400)
+            panel.styleMask.insert(.resizable)
+            var origin = NSPoint(
+                x: current.maxX - expandedSize.width,
+                y: current.maxY - expandedSize.height
+            )
+            if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+                origin.x = max(visible.minX + 12, min(origin.x, visible.maxX - expandedSize.width - 12))
+                origin.y = max(visible.minY + 12, min(origin.y, visible.maxY - expandedSize.height - 12))
+            }
+            panel.setFrame(NSRect(origin: origin, size: expandedSize), display: true, animate: true)
+            panel.orderFrontRegardless()
+        }
     }
 
     func show() {
