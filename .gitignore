@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+backend/.venv/
+overlay/.build/
+overlay/.swiftpm/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env

@@ -1,0 +1,36 @@
+# Copy to ~/.config/brain-copilot/config.toml to customize
+
+host = "127.0.0.1"
+port = 8765
+
+# Default answering agent: "claude" | "codex" | "cursor"
+provider = "claude"
+claude_model = "sonnet"
+claude_effort = "low"
+# Set true to let Claude directly Read/Grep your Obsidian vault during deep turns
+claude_vault_tools = false
+
+# Optional model overrides for Codex / Cursor
+# codex_model = "o3"
+# cursor_model = "sonnet-4"
+
+# Leave commented to auto-detect from ~/Library/Application Support/obsidian/obsidian.json
+# obsidian_vault_path = "/Users/you/Documents/ObsidianVault"
+obsidian_meetings_folder = "Meetings"
+obsidian_top_k = 5
+
+# Local Apple Silicon speech-to-text
+stt_backend = "mlx_whisper"
+stt_model = "mlx-community/whisper-large-v3-turbo-q4"
+# stt_language = "en"
+
+# Voice activity detection & auto-trigger tuning
+vad_rms_threshold = 0.005
+vad_silence_ms = 750
+vad_min_speech_ms = 350
+trigger_cooldown_s = 3.5
+auto_answer = true
+
+# Optional personal context so answers match your role & name
+user_name = ""
+user_bio = ""
