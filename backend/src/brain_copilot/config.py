@@ -12,6 +12,12 @@ from pydantic import BaseModel, Field
 ProviderName = Literal["claude", "codex", "cursor"]
 SttBackend = Literal["mlx_whisper", "mock"]
 
+PROVIDER_MODELS: dict[ProviderName, list[str]] = {
+    "claude": ["haiku", "sonnet", "opus"],
+    "codex": ["auto", "gpt-5.3-codex", "o4-mini"],
+    "cursor": ["auto", "sonnet-4", "gpt-5"],
+}
+
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "brain-copilot" / "config.toml"
 DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "brain-copilot"
 DEFAULT_VAULT_PATH = Path.home() / "Documents" / "BrainVault"
@@ -106,7 +112,7 @@ class AppConfig(BaseModel):
     port: int = 8765
 
     provider: ProviderName = "claude"
-    claude_model: str = "sonnet"
+    claude_model: str = "haiku"
     claude_effort: str = "low"
     claude_vault_tools: bool = False
     codex_model: str | None = None
@@ -117,11 +123,11 @@ class AppConfig(BaseModel):
     obsidian_top_k: int = 5
 
     stt_backend: SttBackend = "mlx_whisper"
-    stt_model: str = "mlx-community/whisper-large-v3-turbo-q4"
+    stt_model: str = "mlx-community/whisper-small-mlx-q4"
     stt_language: str | None = None
 
     vad_rms_threshold: float = 0.005
-    vad_silence_ms: int = 750
+    vad_silence_ms: int = 450
     vad_min_speech_ms: int = 350
     vad_max_utterance_s: float = 15.0
 

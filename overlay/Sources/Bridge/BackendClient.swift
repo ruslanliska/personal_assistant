@@ -19,18 +19,44 @@ struct AnswerTurn: Identifiable, Sendable {
     var latencyMs: Int?
 }
 
+struct VaultNoteItem: Identifiable, Sendable {
+    var id: String { relPath }
+    let relPath: String
+    let title: String
+    let tags: [String]
+    let size: Int
+    let mtime: Date
+}
+
+struct KnowledgeTurn: Identifiable, Sendable {
+    let id: String
+    let provider: String
+    let prompt: String
+    var text: String
+    var isStreaming: Bool
+    var latencyMs: Int?
+}
+
 @MainActor
 final class BackendClient: ObservableObject {
     @Published var isConnected = false
     @Published var isCapturing = false
     @Published var provider: String = "claude"
+    @Published var model: String = "haiku"
     @Published var availableProviders: [String] = ["claude", "codex", "cursor"]
+    @Published var availableModels: [String: [String]] = [
+        "claude": ["haiku", "sonnet", "opus"],
+        "codex": ["auto", "gpt-5.3-codex", "o4-mini"],
+        "cursor": ["auto", "sonnet-4", "gpt-5"]
+    ]
     @Published var autoAnswer: Bool = true
     @Published var vaultPath: String?
     @Published var indexedNotes: Int = 0
     @Published var activeScreenSummary: String = "Waiting for screen..."
     @Published var transcript: [TranscriptItem] = []
     @Published var answers: [AnswerTurn] = []
+    @Published var vaultNotes: [VaultNoteItem] = []
+    @Published var knowledgeTurns: [KnowledgeTurn] = []
     @Published var statusBanner: String?
 
     private let url: URL
@@ -150,12 +176,21 @@ final class BackendClient: ObservableObject {
         sendPayload(payload)
     }
 
-    func setProvider(_ provider: String) {
+    func setProvider(_ provider: String, model: String? = nil) {
         self.provider = provider
-        sendPayload([
+        var payload: [String: Any] = [
             "type": "set_provider",
             "provider": provider
-        ])
+        ]
+        if let model {
+            self.model = model
+            payload["model"] = model
+        }
+        sendPayload(payload)
+    }
+
+    func setModel(_ model: String) {
+        setProvider(self.provider, model: model)
     }
 
     func setAutoAnswer(_ enabled: Bool) {
@@ -163,6 +198,14 @@ final class BackendClient: ObservableObject {
         sendPayload([
             "type": "set_auto_answer",
             "enabled": enabled
+        ])
+    }
+
+    func setListening(_ live: Bool) {
+        self.isCapturing = live
+        sendPayload([
+            "type": "set_listening",
+            "live": live
         ])
     }
 
@@ -188,6 +231,27 @@ final class BackendClient: ObservableObject {
         sendPayload(payload)
     }
 
+    func sendKnowledgeAsk(prompt: String, includeMeeting: Bool = false) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sendPayload([
+            "type": "knowledge_ask",
+            "prompt": trimmed,
+            "include_meeting": includeMeeting
+        ])
+    }
+
+    func requestNotesList() {
+        sendPayload(["type": "list_notes"])
+    }
+
+    func deleteNote(relPath: String) {
+        sendPayload([
+            "type": "delete_note",
+            "rel_path": relPath
+        ])
+    }
+
     private func sendPayload(_ dict: [String: Any]) {
         guard let task = webSocketTask,
               let data = try? JSONSerialization.data(withJSONObject: dict),
@@ -211,8 +275,12 @@ final class BackendClient: ObservableObject {
         switch type {
         case "status":
             if let p = obj["provider"] as? String { self.provider = p }
+            if let m = obj["model"] as? String { self.model = m }
             if let avail = obj["available_providers"] as? [String], !avail.isEmpty {
                 self.availableProviders = avail
+            }
+            if let models = obj["available_models"] as? [String: [String]], !models.isEmpty {
+                self.availableModels = models
             }
             if let auto = obj["auto_answer"] as? Bool { self.autoAnswer = auto }
             self.vaultPath = obj["vault_path"] as? String
@@ -290,6 +358,54 @@ final class BackendClient: ObservableObject {
                 let filename = URL(fileURLWithPath: path).lastPathComponent
                 statusBanner = "Saved to Obsidian: \(filename)"
             }
+
+        case "knowledge_notes":
+            if let rawNotes = obj["notes"] as? [[String: Any]] {
+                vaultNotes = rawNotes.compactMap { item in
+                    guard let rel = item["rel_path"] as? String,
+                          let title = item["title"] as? String
+                    else { return nil }
+                    let tags = (item["tags"] as? [String]) ?? []
+                    let size = (item["size"] as? Int) ?? 0
+                    let mtime = (item["mtime"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date()
+                    return VaultNoteItem(relPath: rel, title: title, tags: tags, size: size, mtime: mtime)
+                }
+            }
+
+        case "knowledge_start":
+            let turnId = (obj["turn_id"] as? String) ?? UUID().uuidString
+            let prov = (obj["provider"] as? String) ?? provider
+            let prompt = (obj["prompt"] as? String) ?? ""
+            knowledgeTurns.append(
+                KnowledgeTurn(
+                    id: turnId,
+                    provider: prov,
+                    prompt: prompt,
+                    text: "",
+                    isStreaming: true,
+                    latencyMs: nil
+                )
+            )
+            if knowledgeTurns.count > 25 {
+                knowledgeTurns.removeFirst(knowledgeTurns.count - 25)
+            }
+
+        case "knowledge_delta":
+            guard let turnId = obj["turn_id"] as? String,
+                  let delta = obj["delta"] as? String,
+                  let idx = knowledgeTurns.firstIndex(where: { $0.id == turnId })
+            else { return }
+            knowledgeTurns[idx].text += delta
+
+        case "knowledge_done":
+            guard let turnId = obj["turn_id"] as? String,
+                  let idx = knowledgeTurns.firstIndex(where: { $0.id == turnId })
+            else { return }
+            if let full = obj["full_text"] as? String, !full.isEmpty {
+                knowledgeTurns[idx].text = full
+            }
+            knowledgeTurns[idx].isStreaming = false
+            knowledgeTurns[idx].latencyMs = obj["latency_ms"] as? Int
 
         case "error":
             if let msg = obj["message"] as? String {

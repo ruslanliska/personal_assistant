@@ -32,8 +32,8 @@ final class VisionOCRService {
             let extent = ciImage.extent
             guard extent.width > 0, extent.height > 0 else { return }
 
-            // Downscale for fast perceptual hashing + compact JPEG payload
-            let maxWidth: CGFloat = 1280
+            // Downscale for fast perceptual hashing + compact low-latency JPEG payload
+            let maxWidth: CGFloat = 960
             let scale = min(1.0, maxWidth / extent.width)
             let scaledImage = scale < 1.0
                 ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -56,7 +56,7 @@ final class VisionOCRService {
             self.lastEmitTime = Date()
 
             let ocrText = self.recognizeText(cgImage: cgImage)
-            let jpegBase64 = self.encodeJPEG(cgImage: cgImage, quality: 0.65)
+            let jpegBase64 = self.encodeJPEG(cgImage: cgImage, quality: 0.55)
             let (appName, windowTitle) = self.activeWindowMetadata()
 
             let snapshot = ScreenSnapshot(

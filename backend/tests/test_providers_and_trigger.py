@@ -167,3 +167,35 @@ def test_proactive_coach_and_russian_questions() -> None:
     )
     assert action_turn.question == "What to ask next?"
     assert "questions" in action_turn.prompt.lower()
+
+
+def test_technical_question_skips_unrelated_cv_notes(tmp_path: Path) -> None:
+    from brain_copilot.brain.obsidian_index import ObsidianIndex
+    from brain_copilot.context.trigger import select_vault_relevance_threshold
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "About Me.md").write_text(
+        "# About Me\nI am a backend engineer working on mobile apps and distributed team projects.\n",
+        encoding="utf-8",
+    )
+    idx = ObsidianIndex(vault, tmp_path / "idx.sqlite")
+    try:
+        idx.sync()
+        tech_q = "How does Raft consensus handle leader election in distributed systems?"
+        min_rel = select_vault_relevance_threshold(tech_q)
+        assert min_rel >= 0.5
+        hits = idx.search(tech_q, top_k=5, min_relevance=min_rel)
+        assert hits == []
+
+        turn = assemble_turn_prompt(
+            question=tech_q,
+            trigger_reason="question_mark",
+            recent_transcript=f"[Them] {tech_q}",
+            screen=None,
+            notes=hits,
+        )
+        assert "[OBSIDIAN NOTES" not in turn.prompt
+        assert "No personal vault notes are needed" in turn.prompt
+    finally:
+        idx.close()

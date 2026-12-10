@@ -388,12 +388,76 @@ class ObsidianIndex:
             row = self._conn.execute("SELECT COUNT(*) AS cnt FROM notes").fetchone()
             return int(row["cnt"]) if row else 0
 
-    def search(self, query: str, top_k: int = 5) -> list[NoteChunk]:
-        """Search indexed Obsidian notes via BM25 + 1-hop wikilink expansion."""
+    def list_notes(self, limit: int = 120) -> list[dict]:
+        """Return metadata for indexed notes sorted by most recently updated."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT rel_path, title, tags, size, mtime_ns
+                FROM notes
+                ORDER BY mtime_ns DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [
+                {
+                    "rel_path": r["rel_path"],
+                    "title": r["title"],
+                    "tags": r["tags"].split() if r["tags"] else [],
+                    "size": int(r["size"]),
+                    "mtime": float(r["mtime_ns"]) / 1e9,
+                }
+                for r in rows
+            ]
+
+    def trash_note(self, rel_path: str) -> Path:
+        """Safely move a vault note into <vault>/.trash/ and remove it from the index."""
+        candidate = (self.vault_path / rel_path).resolve()
+        if not candidate.is_relative_to(self.vault_path) or not candidate.is_file():
+            raise ValueError(f"Note not found inside vault: {rel_path}")
+        trash_dir = self.vault_path / ".trash"
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        dest = trash_dir / candidate.name
+        if dest.exists():
+            dest = trash_dir / f"{candidate.stem}-{int(time.time())}{candidate.suffix}"
+        candidate.rename(dest)
+        self._remove_rel_path(candidate.relative_to(self.vault_path).as_posix())
+        return dest
+
+    def sweep_delete_markers(self) -> list[str]:
+        """Move any Markdown files explicitly marked with <!-- DELETE_NOTE --> into .trash/."""
+        trashed: list[str] = []
+        if not self.vault_path.is_dir():
+            return trashed
+        for md_path in list(self.vault_path.rglob("*.md")):
+            try:
+                rel = md_path.relative_to(self.vault_path)
+            except ValueError:
+                continue
+            if _is_ignored_path(rel):
+                continue
+            try:
+                head = md_path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if head == "<!-- DELETE_NOTE -->":
+                rel_str = rel.as_posix()
+                self.trash_note(rel_str)
+                trashed.append(rel_str)
+        return trashed
+
+    def search(self, query: str, top_k: int = 5, *, min_relevance: float = 0.0) -> list[NoteChunk]:
+        """Search indexed Obsidian notes via BM25 + 1-hop wikilink expansion.
+
+        When `min_relevance > 0`, drops low-overlap incidental matches so unrelated
+        general/technical questions are not polluted with irrelevant CV/personal notes.
+        """
         terms = extract_query_terms(query)
         if not terms:
             return []
 
+        term_set = set(terms)
         fts_expr = " OR ".join(f'"{t}"*' for t in terms)
         with self._lock:
             rows = self._conn.execute(
@@ -428,6 +492,16 @@ class ObsidianIndex:
                 # Limit at most 2 chunks per note so answers cover broader vault context
                 if note_hits.get(note_id, 0) >= 2:
                     continue
+
+                if min_relevance > 0.0:
+                    haystack = f"{r['note_title']} {r['heading']} {r['tags']} {r['body']}".lower()
+                    matched = sum(1 for t in term_set if t in haystack)
+                    denom = max(1, min(len(term_set), 4))
+                    overlap = matched / float(denom)
+                    title_hit = any(t in r["note_title"].lower() for t in term_set)
+                    if overlap < min_relevance and not title_hit:
+                        continue
+
                 note_hits[note_id] = note_hits.get(note_id, 0) + 1
                 seen_chunks.add(chunk_id)
                 if note_id not in top_note_ids:

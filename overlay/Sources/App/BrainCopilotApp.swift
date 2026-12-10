@@ -7,10 +7,16 @@ final class GlobalHotkeyManager {
     private var eventHandlerRef: EventHandlerRef?
     private let onAnswerNow: () -> Void
     private let onToggleHUD: () -> Void
+    private let onToggleLive: () -> Void
 
-    init(onAnswerNow: @escaping () -> Void, onToggleHUD: @escaping () -> Void) {
+    init(
+        onAnswerNow: @escaping () -> Void,
+        onToggleHUD: @escaping () -> Void,
+        onToggleLive: @escaping () -> Void
+    ) {
         self.onAnswerNow = onAnswerNow
         self.onToggleHUD = onToggleHUD
+        self.onToggleLive = onToggleLive
         installHotkeys()
     }
 
@@ -51,6 +57,8 @@ final class GlobalHotkeyManager {
                         manager.onAnswerNow()
                     } else if hotKeyID.id == 2 {
                         manager.onToggleHUD()
+                    } else if hotKeyID.id == 3 {
+                        manager.onToggleLive()
                     }
                 }
                 return noErr
@@ -75,6 +83,12 @@ final class GlobalHotkeyManager {
         let id2 = EventHotKeyID(signature: signature, id: 2)
         RegisterEventHotKey(UInt32(kVK_ANSI_H), modifiers, id2, GetApplicationEventTarget(), 0, &ref2)
         hotKeyRefs.append(ref2)
+
+        // Cmd+Shift+L -> Toggle Live / Offline
+        var ref3: EventHotKeyRef?
+        let id3 = EventHotKeyID(signature: signature, id: 3)
+        RegisterEventHotKey(UInt32(kVK_ANSI_L), modifiers, id3, GetApplicationEventTarget(), 0, &ref3)
+        hotKeyRefs.append(ref3)
     }
 }
 
@@ -107,7 +121,7 @@ final class AppCoordinator: ObservableObject {
 
         let hudView = HUDView(
             client: client,
-            onToggleCapture: { [weak self] in self?.toggleCapture() },
+            onSetLive: { [weak self] live in self?.setLive(live) },
             onPickVault: { [weak self] in self?.pickObsidianVault() }
         )
         let controller = FloatingPanelController(rootView: hudView)
@@ -121,11 +135,14 @@ final class AppCoordinator: ObservableObject {
             },
             onToggleHUD: { [weak self] in
                 self?.panelController?.toggle()
+            },
+            onToggleLive: { [weak self] in
+                self?.toggleCapture()
             }
         )
 
         client.connect()
-        startCapture()
+        setLive(true)
     }
 
     func toggleHUD() {
@@ -133,18 +150,22 @@ final class AppCoordinator: ObservableObject {
     }
 
     func toggleCapture() {
-        if capture.isRunning {
-            capture.stop()
-            client.isCapturing = false
-        } else {
-            startCapture()
-        }
+        setLive(!client.isCapturing)
     }
 
-    func startCapture() {
-        Task {
-            await capture.start()
-            client.isCapturing = capture.isRunning
+    func setLive(_ live: Bool) {
+        if live {
+            guard !capture.isRunning else {
+                client.setListening(true)
+                return
+            }
+            Task {
+                await capture.start()
+                client.setListening(capture.isRunning)
+            }
+        } else {
+            capture.stop()
+            client.setListening(false)
         }
     }
 
@@ -190,7 +211,7 @@ struct BrainCopilotApp: App {
                 appDelegate.coordinator.client.sendManualAsk(prompt: nil, includeScreen: true)
             }
             Divider()
-            Button(appDelegate.coordinator.client.isCapturing ? "Pause Audio & Screen Capture" : "Start Audio & Screen Capture") {
+            Button(appDelegate.coordinator.client.isCapturing ? "Switch to Offline (Cmd+Shift+L)" : "Go Live (Cmd+Shift+L)") {
                 appDelegate.coordinator.toggleCapture()
             }
             Button("Choose Obsidian Vault...") {

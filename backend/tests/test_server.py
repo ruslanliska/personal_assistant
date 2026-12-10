@@ -79,6 +79,13 @@ def test_websocket_end_to_end_audio_screen_obsidian_and_save(tmp_path: Path) -> 
             status = ws.receive_json()
             assert status["type"] == "status"
             assert status["provider"] == "claude"
+            assert status["model"] == "haiku"
+            assert "sonnet" in status["available_models"]["claude"]
+
+            notes_list = ws.receive_json()
+            assert notes_list["type"] == "knowledge_notes"
+            assert len(notes_list["notes"]) == 1
+            assert notes_list["notes"][0]["title"] == "Q3 Roadmap"
 
             # Send screen context
             ws.send_json(
@@ -111,6 +118,12 @@ def test_websocket_end_to_end_audio_screen_obsidian_and_save(tmp_path: Path) -> 
             assert "$29/month" in msgs[4]["full_text"]
             assert created["claude"].requests[0].image_jpeg_b64 is not None
 
+            # Switch to Offline mode -> ignores audio/screen updates
+            ws.send_json({"type": "set_listening", "live": False})
+            offline_status = ws.receive_json()
+            assert offline_status["type"] == "status"
+            assert offline_status["meeting_active"] is False
+
             # Switch provider to codex
             ws.send_json({"type": "set_provider", "provider": "codex"})
             switched = ws.receive_json()
@@ -122,3 +135,16 @@ def test_websocket_end_to_end_audio_screen_obsidian_and_save(tmp_path: Path) -> 
             saved = ws.receive_json()
             assert saved["type"] == "notes_saved"
             assert Path(saved["path"]).exists()
+            _ = ws.receive_json()  # updated status
+            updated_notes = ws.receive_json()
+            assert updated_notes["type"] == "knowledge_notes"
+            assert len(updated_notes["notes"]) == 2
+
+            # Delete a note safely into .trash
+            ws.send_json({"type": "delete_note", "rel_path": "Q3 Roadmap.md"})
+            after_del_status = ws.receive_json()
+            assert after_del_status["type"] == "status"
+            assert after_del_status["indexed_notes"] == 1
+            after_del_notes = ws.receive_json()
+            assert after_del_notes["type"] == "knowledge_notes"
+            assert (vault / ".trash" / "Q3 Roadmap.md").exists()

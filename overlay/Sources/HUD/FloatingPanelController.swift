@@ -11,7 +11,7 @@ final class FloatingPanelController {
     private let panel: StealthHUDPanel
 
     init<Content: View>(rootView: Content) {
-        let initialRect = NSRect(x: 0, y: 0, width: 430, height: 560)
+        let initialRect = NSRect(x: 0, y: 0, width: 440, height: 560)
         let panel = StealthHUDPanel(
             contentRect: initialRect,
             styleMask: [.nonactivatingPanel, .titled, .closable, .resizable, .fullSizeContentView],
@@ -22,7 +22,7 @@ final class FloatingPanelController {
         // Invisible to Zoom, Google Meet, Slack, and macOS screen sharing
         panel.sharingType = .none
         panel.isFloatingPanel = true
-        panel.level = .floating
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -32,7 +32,7 @@ final class FloatingPanelController {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
-        panel.minSize = NSSize(width: 340, height: 340)
+        panel.minSize = NSSize(width: 360, height: 360)
 
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false

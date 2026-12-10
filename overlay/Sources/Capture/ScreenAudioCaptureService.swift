@@ -25,7 +25,7 @@ final class ScreenAudioCaptureService: NSObject, SCStreamOutput, SCStreamDelegat
 
     private var systemAccum = Data()
     private var micAccum = Data()
-    private let chunkBytes = 16000 * 2 / 4  // 250ms of 16 kHz mono PCM16 (8,000 bytes)
+    private let chunkBytes = 16000 * 2 / 10  // 100ms of 16 kHz mono PCM16 (3,200 bytes) for low latency
     private let accumLock = NSLock()
 
     var onAudioChunk: (@Sendable (CaptureAudioChannel, Data, Int) -> Void)?

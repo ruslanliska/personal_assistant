@@ -77,15 +77,38 @@ class MlxWhisperTranscriber:
     def __init__(self, model: str, language: str | None = None) -> None:
         self.model = model
         self.language = language
+        self._resolved_path: str | None = None
         self._loaded = False
+
+    def _resolve_model_path(self) -> str:
+        if self._resolved_path is not None:
+            return self._resolved_path
+        from pathlib import Path
+
+        if Path(self.model).exists():
+            self._resolved_path = self.model
+            return self._resolved_path
+        try:
+            from huggingface_hub import snapshot_download
+
+            try:
+                self._resolved_path = snapshot_download(self.model, local_files_only=True)
+            except Exception:
+                self._resolved_path = snapshot_download(self.model)
+        except Exception:
+            self._resolved_path = self.model
+        return self._resolved_path
 
     def transcribe(self, audio_f32: np.ndarray) -> str:
         import mlx_whisper
 
+        model_path = self._resolve_model_path()
         kwargs: dict = {
-            "path_or_hf_repo": self.model,
+            "path_or_hf_repo": model_path,
             "condition_on_previous_text": False,
             "fp16": True,
+            "temperature": 0.0,
+            "no_speech_threshold": 0.6,
         }
         if self.language:
             kwargs["language"] = self.language
@@ -301,6 +324,8 @@ class DualChannelSTTEngine:
             ),
         }
         self.transcript = TranscriptBuffer(window_s=config.transcript_window_s)
+        self._last_them_speech_at: float = 0.0
+        self._last_them_rms: float = 0.0
         # Single worker thread guarantees MLX Metal calls never contend across threads
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-stt")
 
@@ -310,9 +335,27 @@ class DualChannelSTTEngine:
         pcm16_b64: str,
         sample_rate: int = TARGET_SAMPLE_RATE,
     ) -> list[AudioUtterance]:
-        """Fast non-blocking VAD segmentation for an incoming audio chunk."""
+        """Fast non-blocking VAD segmentation with cross-channel speaker echo suppression."""
         samples = decode_pcm16_b64(pcm16_b64, sample_rate=sample_rate)
-        return self._buffers[channel].push(samples)
+        if samples.size == 0:
+            return []
+
+        now = time.time()
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        if channel == "them":
+            if rms >= self.config.vad_rms_threshold:
+                self._last_them_speech_at = now
+                self._last_them_rms = rms
+        elif channel == "me":
+            # Duck speaker-to-mic bleed when [Them] is actively loud so we don't transcribe echo twice
+            if (
+                self.config.stt_backend != "mock"
+                and (now - self._last_them_speech_at) < 0.45
+                and rms < self._last_them_rms * 1.35
+            ):
+                samples = np.zeros_like(samples)
+
+        return self._buffers[channel].push(samples, now=now)
 
     async def transcribe_utterance(self, utt: AudioUtterance) -> TranscriptEntry | None:
         """Transcribe a single segmented utterance on the dedicated Metal STT worker."""

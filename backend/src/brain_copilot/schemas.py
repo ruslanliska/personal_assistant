@@ -46,6 +46,11 @@ class SetAutoAnswerMessage(BaseModel):
     enabled: bool
 
 
+class SetListeningMessage(BaseModel):
+    type: Literal["set_listening"] = "set_listening"
+    live: bool
+
+
 class SetVaultPathMessage(BaseModel):
     type: Literal["set_vault_path"] = "set_vault_path"
     path: str
@@ -60,6 +65,21 @@ class SaveMeetingNotesMessage(BaseModel):
     title: str | None = None
 
 
+class KnowledgeAskMessage(BaseModel):
+    type: Literal["knowledge_ask"] = "knowledge_ask"
+    prompt: str
+    include_meeting: bool = False
+
+
+class ListNotesMessage(BaseModel):
+    type: Literal["list_notes"] = "list_notes"
+
+
+class DeleteNoteMessage(BaseModel):
+    type: Literal["delete_note"] = "delete_note"
+    rel_path: str
+
+
 class PingMessage(BaseModel):
     type: Literal["ping"] = "ping"
 
@@ -71,9 +91,13 @@ ClientMessage = Annotated[
         ManualAskMessage,
         SetProviderMessage,
         SetAutoAnswerMessage,
+        SetListeningMessage,
         SetVaultPathMessage,
         ResetMeetingMessage,
         SaveMeetingNotesMessage,
+        KnowledgeAskMessage,
+        ListNotesMessage,
+        DeleteNoteMessage,
         PingMessage,
     ],
     Field(discriminator="type"),
@@ -86,7 +110,9 @@ ClientMessage = Annotated[
 class StatusMessage(BaseModel):
     type: Literal["status"] = "status"
     provider: ProviderName
+    model: str = "haiku"
     available_providers: list[ProviderName]
+    available_models: dict[str, list[str]] = Field(default_factory=dict)
     auto_answer: bool
     vault_path: str | None = None
     indexed_notes: int = 0
@@ -140,6 +166,40 @@ class AnswerCancelledMessage(BaseModel):
 class NotesSavedMessage(BaseModel):
     type: Literal["notes_saved"] = "notes_saved"
     path: str
+
+
+class VaultNoteMeta(BaseModel):
+    rel_path: str
+    title: str
+    tags: list[str] = Field(default_factory=list)
+    size: int = 0
+    mtime: float = 0.0
+
+
+class KnowledgeNotesMessage(BaseModel):
+    type: Literal["knowledge_notes"] = "knowledge_notes"
+    notes: list[VaultNoteMeta] = Field(default_factory=list)
+
+
+class KnowledgeStartMessage(BaseModel):
+    type: Literal["knowledge_start"] = "knowledge_start"
+    turn_id: str
+    provider: ProviderName
+    prompt: str
+
+
+class KnowledgeDeltaMessage(BaseModel):
+    type: Literal["knowledge_delta"] = "knowledge_delta"
+    turn_id: str
+    delta: str
+
+
+class KnowledgeDoneMessage(BaseModel):
+    type: Literal["knowledge_done"] = "knowledge_done"
+    turn_id: str
+    full_text: str
+    latency_ms: int
+    trashed_notes: list[str] = Field(default_factory=list)
 
 
 class ErrorMessage(BaseModel):

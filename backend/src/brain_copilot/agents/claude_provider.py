@@ -139,6 +139,19 @@ class ClaudeCLIProvider:
             limit=_STREAM_LIMIT,
         )
 
+    async def warmup(self) -> None:
+        """Run a minimal Turn 0 so Claude CLI init & prompt cache are hot before Turn 1."""
+        if not self._system_prompt:
+            return
+        try:
+            async for _ in self.ask_stream(
+                AssistantRequest(prompt="Acknowledge ready with OK.", system_prompt=self._system_prompt)
+            ):
+                pass
+            logger.info("Claude CLI session warmed up (model=%s)", self.model)
+        except Exception as exc:
+            logger.debug("Claude CLI warmup skipped: %s", exc)
+
     async def ask_stream(self, request: AssistantRequest) -> AsyncIterator[str]:
         async with self._turn_lock:
             if self._proc is None or self._proc.returncode is not None:

@@ -102,5 +102,13 @@ def test_export_meeting_note(tmp_path: Path) -> None:
         assert "# Pricing Sync" in text
         assert "$29/month" in text
         assert index.search("Pricing Sync")
+
+        # Marker-based safe delete moves file into .trash/
+        temp_note = _write_note(vault, "Obsolete.md", "<!-- DELETE_NOTE -->\n")
+        index.index_file(temp_note)
+        trashed = index.sweep_delete_markers()
+        assert trashed == ["Obsolete.md"]
+        assert not temp_note.exists()
+        assert (vault / ".trash" / "Obsolete.md").exists()
     finally:
         index.close()

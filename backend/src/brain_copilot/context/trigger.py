@@ -25,6 +25,20 @@ _FILLER_ONLY = re.compile(
     re.IGNORECASE,
 )
 
+_PERSONAL_KNOWLEDGE_CUES = re.compile(
+    r"\b(?:my|our|your|we|us|resume|cv|experience|background|project|team|company|roadmap|pricing|sprint|client|stakeholder|decision|meeting|previous\s+role|past\s+project|"
+    r"мой|моя|моё|мои|наш|наша|наше|наши|твой|ваш|резюме|опыт|проект|команда|компания|решение|встреча|клиент|мы)\b",
+    re.IGNORECASE,
+)
+
+
+def select_vault_relevance_threshold(question: str) -> float:
+    """Choose stricter vault-matching threshold for general/technical questions vs personal ones."""
+    if _PERSONAL_KNOWLEDGE_CUES.search(question):
+        return 0.25
+    # General / technical question: only pull Obsidian notes if there's strong topical overlap
+    return 0.55
+
 
 @dataclass(slots=True)
 class ScreenContext:
@@ -67,14 +81,15 @@ def build_system_prompt(user_name: str = "", user_bio: str = "") -> str:
     return (
         f"{identity_block}\n\n"
         "You see live meeting transcript ([Them] = other participants, [Me] = the user), "
-        "current screen text/screenshot, and relevant notes from the user's Obsidian brain.\n"
+        "optional current screen text/screenshot, and optional notes from the user's Obsidian brain (only included when relevant).\n"
         "Rules for EVERY answer:\n"
-        "1. Always reply in the SAME language as the live meeting transcript (e.g., Russian if the call is in Russian, English if English).\n"
-        "2. Lead immediately with 2-4 ultra-concise, speakable bullet points the user can use right now.\n"
-        "3. Ground facts strictly in [Obsidian Notes], [Screen], and [Live Transcript]. When drawing from a note, cite [[Note Title]] briefly.\n"
-        "4. Never add meta-commentary ('Here are some talking points...', 'Based on your notes...'). Start directly with the bullets.\n"
-        "5. If the question asks for a number, decision, or technical detail that is NOT in the notes/screen, give the sharpest reasoned framing and flag what needs confirmation in <=1 short bullet.\n"
-        "6. Keep the entire response scannable in 3 seconds (<130 words unless asked for detailed notes)."
+        "1. Always reply in the SAME language as the question/meeting (e.g., Russian if Russian, English if English).\n"
+        "2. Start IMMEDIATELY with a sharp 1-2 sentence direct answer/TL;DR so the user can start speaking right away, then follow with clear, structured bullet points covering the full explanation.\n"
+        "3. Decide intelligently whether personal Obsidian notes apply:\n"
+        "   - For technical, algorithmic, system-design, coding, or conceptual questions NOT tied to the user's CV/notes, answer fully and accurately from your own expert knowledge (include trade-offs, edge cases, complexity, or short code/architecture details when helpful — answers can be thorough and detailed).\n"
+        "   - When [OBSIDIAN NOTES] are provided and genuinely relevant (e.g., personal projects, CV/experience, team decisions, pricing), ground facts in them and briefly cite [[Note Title]]. Ignore any note that isn't actually relevant.\n"
+        "4. Never add meta-commentary ('Here are some talking points...', 'Based on your notes...', 'Your notes don't mention this...'). Jump straight into the helpful answer.\n"
+        "5. Structure answers cleanly with short bold headers or bullets so they remain easy to scan live even when detailed."
     )
 
 
@@ -270,13 +285,21 @@ def assemble_turn_prompt(
             screen_lines.append(clipped_ocr)
     screen_block = "\n".join(screen_lines) if screen_lines else "(No screen text captured yet.)"
 
-    prompt = (
-        f"[QUESTION / FOCUS]\n{question.strip()}\n\n"
-        f"[LIVE TRANSCRIPT]\n{recent_transcript.strip()}\n\n"
-        f"[SCREEN]\n{screen_block}\n\n"
-        f"[OBSIDIAN NOTES]\n{notes_block}\n\n"
-        "Give the user concise, immediately speakable talking points to answer right now."
-    )
+    prompt_parts = [
+        f"[QUESTION / FOCUS]\n{question.strip()}",
+        f"[LIVE TRANSCRIPT]\n{recent_transcript.strip()}",
+        f"[SCREEN]\n{screen_block}",
+    ]
+    if notes:
+        prompt_parts.append(f"[OBSIDIAN NOTES (use only if relevant)]\n{notes_block}")
+        prompt_parts.append(
+            "Give a direct, well-structured answer — lead with a crisp takeaway, then add helpful depth, trade-offs, or details."
+        )
+    else:
+        prompt_parts.append(
+            "No personal vault notes are needed for this question. Give a direct, thorough expert answer — lead with a crisp takeaway, then explain clearly with key details, trade-offs, or examples."
+        )
+    prompt = "\n\n".join(prompt_parts)
 
     use_image = bool(include_screen_image and screen and (screen.image_jpeg_b64 or screen.image_path))
     return AssembledTurn(
